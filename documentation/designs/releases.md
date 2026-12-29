@@ -2,8 +2,9 @@
 
 Cargo.toml supplies the version for the CLI and Maturin. Binary wheels
 install the Rust executable directly. Building from source requires Rust.
-CI runs on pull requests only. It checks formatting, denies Clippy warnings, runs
-tests and verifies installation on Linux, macOS and Windows.
+CI runs on pull requests only. A Linux job checks formatting and denies
+Clippy warnings. Separate jobs run tests on Linux and Windows. Package
+jobs verify installation on Linux, macOS and Windows.
 
 Before the first release, register a [pending PyPI trusted publisher](https://pypi.org/manage/account/publishing/)
 for wanna-share with owner ColinKennedy, repository wanna-share, workflow
