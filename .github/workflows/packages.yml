@@ -41,6 +41,7 @@ jobs:
           version=$(python -c 'from importlib.metadata import version; print(version("wanna-share"))')
           test "$(wanna-share --version)" = "wanna-share $version"
           wanna-share --help
+          wanna-share --base HEAD --head HEAD --strict
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
           fi

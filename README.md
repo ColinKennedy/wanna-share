@@ -1,25 +1,59 @@
 # wanna-share
 
-Review Python filters that used to match and new paths to None in a shared
-function. This Rust CLI compares committed trees without importing Python.
+Did a change leave another Python decision behind? This Rust CLI compares
+two commits and points to the other filter or caller worth testing.
 
-Install from Git with Rust available, or download the wheel for your platform
-from [CI](https://github.com/ColinKennedy/wanna-share/actions/workflows/ci.yml).
-After the [first PyPI release](documentation/designs/releases.md), install
-with `python -m pip install wanna-share`.
+## A score of five
 
-```sh
-python -m pip install "git+https://github.com/ColinKennedy/wanna-share.git"
-wanna-share --base origin/main --head HEAD
-wanna-share --base HEAD~1 --json --fail-on-change
+Both functions used to include packages with a score of five. Only the
+shortlist changed.
+
+```diff
+ # search.py
+ def shortlist(packages, candidates):
+-    return [p for p in packages if p.score >= 5]
++    return [p for p in packages if p.score > 5]
+
+ # export.py
+ def published(packages):
+     return {item.name for item in packages if item.score >= 5}
 ```
 
-The head defaults to HEAD. Fetch both commits in CI. By default the command
-exits 0 on success. Use `--fail-on-change` for exit 1 on findings. Errors exit
-2. JSON is an array. Treat source snippets as untrusted data.
+Running `wanna-share --base HEAD~1` prints
 
-Read the [matching rules](documentation/designs/analysis.md) and
-[tool comparison](documentation/evaluation.md) before acting on suggestions.
+```text
+WSH101
+  Base search.py:2 shortlist  p.score >= 5
+  Head search.py:2 shortlist  p.score > 5
+  Peer export.py:2 published  item.score >= 5
+  These filters previously matched. Test an item accepted by only one filter. Keep independent policies separate and update both only if they share the rule.
+```
 
-[Configure file and rule ignores](documentation/designs/configuration.md)
-in `pyproject.toml`, or suppress one finding with `# wanna-share: ignore[WSH101]`.
+Should export still include that package? If yes, document the distinction
+in a test. If both operations implement the same policy, update both.
+
+**WSH102** checks the other direction. A [lookup](tests/fixtures/warning/new_none/after.py)
+now returns `None` for malformed input. An unchanged caller silently uses
+`10` where it used to raise `ValueError`. Test missing and malformed inputs separately.
+
+## Run locally
+
+Install from a checkout with Rust available or download a platform wheel
+from [PR artifacts](https://github.com/ColinKennedy/wanna-share/actions/workflows/ci.yml).
+After the [first release](documentation/designs/releases.md), use
+`python -m pip install wanna-share`.
+
+```sh
+python -m pip install .
+wanna-share --base origin/main --head HEAD
+wanna-share --base HEAD~1 --json --strict
+```
+
+Fetch both commits. The head defaults to HEAD. Findings are advisory by
+default. `--strict` (also `--fail-on-change`) exits 1 on findings. Analysis
+errors exit 2. JSON is an array and can contain untrusted source text.
+
+- [Matching rules and examples](documentation/designs/analysis.md)
+- [Configuration and inline ignores](documentation/designs/configuration.md)
+- [GitHub and GitLab review workflows](documentation/adoption/README.md)
+- [Comparison with existing tools](documentation/evaluation.md)

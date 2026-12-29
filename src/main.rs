@@ -21,7 +21,7 @@ struct Cli {
     #[arg(long)]
     json: bool,
     /// Exit 1 on suggestions. Errors always exit 2.
-    #[arg(long)]
+    #[arg(long, visible_alias = "strict")]
     fail_on_change: bool,
 }
 
@@ -31,6 +31,8 @@ struct Site {
     function: String,
     line: usize,
     expression: String,
+    #[serde(skip)]
+    identity: u64,
     #[serde(skip)]
     ignored: config::Ignored,
 }
@@ -44,67 +46,108 @@ struct Finding {
     advice: &'static str,
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct Filter {
+    iterable: String,
+    predicate: String,
+}
+
 type Key = (String, String);
 #[derive(Default)]
 struct Snapshot {
-    filters: BTreeMap<Key, (String, Site)>,
+    filters: BTreeMap<Key, (Filter, Site)>,
     guards: BTreeMap<Key, Vec<Site>>,
     defaults: BTreeMap<Key, Vec<Site>>,
 }
 
+const FILTER_ADVICE: &str = "These filters previously matched. Test an item accepted by only one filter. Keep independent policies separate and update both only if they share the rule.";
+const CALLER_ADVICE: &str = "Another guard now returns None. Check which branch this caller takes for the new case. Test the earlier and additional conditions separately.";
+
 fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
     let mut results = Vec::new();
-    let mut stable = BTreeMap::<&str, Vec<&Site>>::new();
-    for (key, (shape, _)) in &base.filters {
-        if let Some((new, site)) = head.filters.get(key)
-            && new == shape
-            && !site.ignored.contains("WSH101")
+    // Index by the previous rule, then by the rule each member now uses.
+    let mut groups = BTreeMap::<&Filter, BTreeMap<&Filter, Vec<(&Site, &Site)>>>::new();
+    for (key, (old, before)) in &base.filters {
+        if let Some((new, after)) = head.filters.get(key)
+            && old.iterable == new.iterable
+            && !after.ignored.contains("WSH101")
         {
-            stable.entry(shape).or_default().push(site);
+            groups
+                .entry(old)
+                .or_default()
+                .entry(new)
+                .or_default()
+                .push((before, after));
         }
     }
-    for (key, (shape, before)) in &base.filters {
-        let Some((new, after)) = head.filters.get(key) else {
-            continue;
-        };
-        if shape == new || after.ignored.contains("WSH101") {
-            continue;
-        }
-        for &peer in stable.get(shape.as_str()).into_iter().flatten() {
-            results.push(Finding{code:"WSH101",before:before.clone(),after:after.clone(),peer:peer.clone(),
-                advice:"These filters previously matched. Test an item accepted by only one filter. Keep independent policies separate and update both only if they share the rule."});
+    for (old, variants) in groups {
+        for (&shape, members) in &variants {
+            if shape == old {
+                continue;
+            }
+            for (&other, peers) in &variants {
+                if other != old && other <= shape {
+                    continue;
+                }
+                for &(before, after) in members {
+                    for &(_, peer) in peers {
+                        results.push(Finding {
+                            code: "WSH101",
+                            before: before.clone(),
+                            after: after.clone(),
+                            peer: peer.clone(),
+                            advice: FILTER_ADVICE,
+                        });
+                    }
+                }
+            }
         }
     }
     for (key, guards) in &base.guards {
-        let Some(new) = head.guards.get(key) else {
+        let (Some(new), Some(old_callers), Some(callers)) = (
+            head.guards.get(key),
+            base.defaults.get(key),
+            head.defaults.get(key),
+        ) else {
             continue;
         };
-        if guards.is_empty() || new.len() != guards.len() + 1 {
+        if new.len() <= guards.len() {
             continue;
         }
-        let added: Vec<_> = new
-            .iter()
-            .filter(|s| !guards.iter().any(|g| g.expression == s.expression))
-            .collect();
-        if added.len() != 1
-            || added[0].ignored.contains("WSH102")
-            || !guards
-                .iter()
-                .all(|s| new.iter().any(|g| g.expression == s.expression))
-        {
-            continue;
-        }
-        let Some(old_callers) = base.defaults.get(key) else {
-            continue;
-        };
-        for peer in head.defaults.get(key).into_iter().flatten() {
-            if !peer.ignored.contains("WSH102")
-                && old_callers
-                    .iter()
-                    .any(|s| s.function == peer.function && s.expression == peer.expression)
+        // Preserve all prior guards in order. Replacements need different evidence.
+        let mut remaining = guards.iter().peekable();
+        let mut added = Vec::new();
+        for guard in new {
+            if remaining
+                .next_if(|g| g.identity == guard.identity)
+                .is_none()
             {
-                results.push(Finding{code:"WSH102",before:guards[0].clone(),after:added[0].clone(),peer:peer.clone(),
-                    advice:"Another guard now returns None. Check whether this caller should take its None branch for the new case. Test the earlier and additional conditions separately."});
+                added.push(guard);
+            }
+        }
+        if remaining.next().is_some() {
+            continue;
+        }
+        for after in added {
+            if after.ignored.contains("WSH102")
+                || guards.iter().any(|g| g.identity == after.identity)
+            {
+                continue;
+            }
+            for peer in callers {
+                if !peer.ignored.contains("WSH102")
+                    && old_callers
+                        .iter()
+                        .any(|s| s.function == peer.function && s.identity == peer.identity)
+                {
+                    results.push(Finding {
+                        code: "WSH102",
+                        before: guards[0].clone(),
+                        after: after.clone(),
+                        peer: peer.clone(),
+                        advice: CALLER_ADVICE,
+                    });
+                }
             }
         }
     }
@@ -153,3 +196,6 @@ fn main() -> ExitCode {
         ExitCode::from(2)
     })
 }
+
+#[cfg(test)]
+mod fixtures;

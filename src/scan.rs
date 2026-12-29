@@ -1,10 +1,20 @@
 use crate::{Site, Snapshot};
 use ruff_python_ast::{
     CmpOp, Comprehension, Expr, Stmt, UnaryOp,
+    comparable::{ComparableExpr, ComparableStmt},
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
+fn fingerprint(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
 
 // Only normalize references to the local iteration variable. Preserve operand
 // order and nesting. Calls and unknown bindings disqualify a filter.
@@ -22,6 +32,17 @@ fn predicate(test: &Expr, local: &str) -> Option<String> {
                 .map(|v| predicate(v, local))
                 .collect::<Option<Vec<_>>>()?;
             Some(format!("{}({})", b.op.as_str(), parts.join(",")))
+        }
+        Expr::Compare(c) if c.ops.len() == 1 => {
+            let left = predicate(&c.left, local)?;
+            let right = match &c.comparators[0] {
+                Expr::StringLiteral(s) => format!("{:?}", s.value.to_str()),
+                Expr::NumberLiteral(n) => format!("{:?}", n.value),
+                Expr::BooleanLiteral(b) => b.value.to_string(),
+                Expr::NoneLiteral(_) => "None".into(),
+                _ => return None,
+            };
+            Some(format!("({left} {} {right})", c.ops[0].as_str()))
         }
         _ => None,
     }
@@ -44,28 +65,37 @@ impl<'a> Visitor<'a> for Filters<'a> {
     }
 }
 
-fn none_branch(assignment: &Stmt, test: &Expr) -> Option<String> {
-    let Stmt::Assign(a) = assignment else {
+fn none_branch<'a>(
+    previous: Option<&'a Stmt>,
+    test: &'a Expr,
+) -> Option<(&'a str, Option<&'a Stmt>)> {
+    let Expr::Compare(c) = test else { return None };
+    if !matches!(&*c.ops, [CmpOp::Is | CmpOp::IsNot]) {
         return None;
+    }
+    let operand = match (c.left.as_ref(), &c.comparators[0]) {
+        (Expr::NoneLiteral(_), value) | (value, Expr::NoneLiteral(_)) => value,
+        _ => return None,
     };
-    let [Expr::Name(var)] = a.targets.as_slice() else {
-        return None;
+    let (value, assignment) = match operand {
+        Expr::Name(n) => {
+            let (target, value) = match previous? {
+                Stmt::Assign(a) if a.targets.len() == 1 => (&a.targets[0], a.value.as_ref()),
+                Stmt::AnnAssign(a) => (a.target.as_ref(), a.value.as_deref()?),
+                _ => return None,
+            };
+            if !matches!(target,Expr::Name(var) if var.id==n.id) {
+                return None;
+            }
+            (value, previous)
+        }
+        _ => (operand, None),
     };
-    let Expr::Call(call) = a.value.as_ref() else {
-        return None;
-    };
+    let Expr::Call(call) = value else { return None };
     let Expr::Name(name) = call.func.as_ref() else {
         return None;
     };
-    let Expr::Compare(c) = test else { return None };
-    if matches!(c.left.as_ref(),Expr::Name(n) if n.id==var.id)
-        && matches!(&*c.ops, [CmpOp::Is])
-        && matches!(&*c.comparators, [Expr::NoneLiteral(_)])
-    {
-        Some(name.id.to_string())
-    } else {
-        None
-    }
+    Some((name.id.as_str(), assignment))
 }
 
 pub fn file(
@@ -95,6 +125,7 @@ pub fn file(
                 path: path.to_owned(),
                 function: f.name.to_string(),
                 line,
+                identity: fingerprint(ComparableExpr::from(expr)),
                 ignored: suppressions.at(line),
                 expression: text[expr.range()].to_owned(),
             }
@@ -106,16 +137,23 @@ pub fn file(
             && let Some(shape) = predicate(test, local.id.as_str())
             && shape.contains("$.")
         {
-            snapshot
-                .filters
-                .insert(key.clone(), (format!("{}:{shape}", iter.id), site(test)));
+            snapshot.filters.insert(
+                key.clone(),
+                (
+                    crate::Filter {
+                        iterable: iter.id.to_string(),
+                        predicate: shape,
+                    },
+                    site(test),
+                ),
+            );
         }
         for (i, statement) in f.body.iter().enumerate() {
             let Stmt::If(branch) = statement else {
                 continue;
             };
             if let [Stmt::Return(r)] = branch.body.as_slice()
-                && matches!(r.value.as_deref(), Some(Expr::NoneLiteral(_)))
+                && matches!(r.value.as_deref(), None | Some(Expr::NoneLiteral(_)))
             {
                 snapshot
                     .guards
@@ -123,14 +161,20 @@ pub fn file(
                     .or_default()
                     .push(site(&branch.test));
             }
-            if i > 0
-                && let Some(name) = none_branch(&f.body[i - 1], &branch.test)
+            if let Some((name, assignment)) = none_branch(f.body[..i].last(), &branch.test)
+                && counts.get(name) == Some(&1)
+                && !f.parameters.iter().any(|p| p.name().as_str() == name)
             {
+                let mut caller = site(&branch.test);
+                caller.identity = fingerprint((
+                    assignment.map(ComparableStmt::from),
+                    ComparableStmt::from(statement),
+                ));
                 snapshot
                     .defaults
-                    .entry((path.to_owned(), name))
+                    .entry((path.to_owned(), name.to_owned()))
                     .or_default()
-                    .push(site(&branch.test));
+                    .push(caller);
             }
         }
     }

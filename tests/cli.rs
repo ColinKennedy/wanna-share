@@ -123,3 +123,34 @@ fn file_and_inline_ignores_are_independent() {
     assert!(check(&["--config", "../other.toml", "--no-inline-ignores"], 0).is_empty());
     assert!(check(&["--isolated", "--ignore", "WSH"], 0).is_empty());
 }
+
+#[test]
+fn unchanged_file_is_still_a_peer() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    git(dir, &["init", "-q"]);
+    for side in ["before", "after"] {
+        let source = fs::read_to_string(format!("tests/fixtures/warning/boundary/{side}.py"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let (first, second) = source.split_once("\n\n\n").unwrap();
+        fs::write(dir.join("search.py"), first).unwrap();
+        fs::write(dir.join("export.py"), second).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "fixture"]);
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_wanna-share"))
+            .args(["--base", "HEAD~1"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert!(output.status.success());
+    let message = String::from_utf8(output.stdout).unwrap();
+    println!("{message}");
+    assert!(message.contains("Peer export.py:2 published"));
+    assert_eq!(run(&["--strict"]).status.code(), Some(1));
+}

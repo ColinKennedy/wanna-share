@@ -1,0 +1,44 @@
+wanna-share:
+  stage: test
+  image: python:3.13-slim
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)wanna-share:safe(,|$)/'
+      variables:
+        WSH_LABEL_AT_START: "present"
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      variables:
+        WSH_LABEL_AT_START: "absent"
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends git curl jq
+    - >-
+      python -m pip install --only-binary=:all: --no-deps wanna-share==0.1.0
+  script:
+    - |
+      set -eu
+      base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:?}"
+      head="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      status=0
+      wanna-share --base "$base" --head "$head" --fail-on-change || status=$?
+      case "$status" in
+        0) exit 0 ;;
+        1) ;;
+        *) exit "$status" ;;
+      esac
+      if [ "$WSH_LABEL_AT_START" != "absent" ]; then
+        echo "Remove the old label and start a new merge request pipeline."
+        exit 1
+      fi
+      endpoint="$CI_API_V4_URL/projects/$CI_MERGE_REQUEST_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID"
+      live=$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$endpoint")
+      if ! printf '%s' "$live" | jq -e --arg base "$base" --arg head "$head" '
+        .state == "opened" and .sha == $head and
+        .diff_refs.base_sha == $base and .diff_refs.head_sha == $head and
+        (.labels | index("wanna-share:safe") != null)
+      ' >/dev/null; then
+        echo "Review the current revisions, add wanna-share:safe if intentional, then retry this job."
+        exit 1
+      fi
+      echo "Findings acknowledged for this comparison."

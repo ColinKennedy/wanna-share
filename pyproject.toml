@@ -21,3 +21,7 @@ bindings = "bin"
 compatibility = "pypi"
 strip = true
 locked = true
+
+[tool.wanna-share]
+# These inputs deliberately fail parsing.
+exclude = ["tests/fixtures/error"]

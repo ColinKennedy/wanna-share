@@ -1,0 +1,35 @@
+wanna-share:
+  stage: test
+  image: python:3.13-slim
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends git curl jq
+    - >-
+      python -m pip install --only-binary=:all: --no-deps wanna-share==0.1.0
+  script:
+    - |
+      set -eu
+      test "$CI_PROJECT_ID" = "$CI_MERGE_REQUEST_PROJECT_ID" || { echo "Run in the target project."; exit 1; }
+      endpoint="$CI_API_V4_URL/projects/$CI_MERGE_REQUEST_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID"
+      live=$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$endpoint")
+      head=$(printf '%s' "$live" | jq -er '.sha')
+      test "$head" = "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}" || { echo "Use the latest pipeline."; exit 1; }
+      git fetch --no-tags origin "refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      base=$(git rev-parse --verify FETCH_HEAD)
+      status=0
+      wanna-share --base "$base" --head "$head" --fail-on-change || status=$?
+      case "$status" in
+        0) exit 0 ;;
+        1) ;;
+        *) exit "$status" ;;
+      esac
+      if printf '%s' "$live" | jq -e '.state == "opened" and (.labels | index("wanna-share:safe") != null)' >/dev/null; then
+        echo "Standing label accepts all findings for $base..$head."
+      else
+        echo "Review the findings. Add wanna-share:safe and retry the job to accept them."
+        exit 1
+      fi
