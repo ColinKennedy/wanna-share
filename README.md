@@ -20,3 +20,6 @@ exits 0 on success. Use `--fail-on-change` for exit 1 on findings. Errors exit
 
 Read the [matching rules](documentation/designs/analysis.md) and
 [tool comparison](documentation/evaluation.md) before acting on suggestions.
+
+[Configure file and rule ignores](documentation/designs/configuration.md)
+in `pyproject.toml`, or suppress one finding with `# wanna-share: ignore[WSH101]`.

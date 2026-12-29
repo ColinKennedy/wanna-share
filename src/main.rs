@@ -1,3 +1,4 @@
+mod config;
 mod git;
 mod scan;
 
@@ -8,6 +9,8 @@ use std::{collections::BTreeMap, process::ExitCode};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    #[command(flatten)]
+    options: config::Options,
     /// Earlier Git revision.
     #[arg(long)]
     base: String,
@@ -28,6 +31,8 @@ struct Site {
     function: String,
     line: usize,
     expression: String,
+    #[serde(skip)]
+    ignored: config::Ignored,
 }
 
 #[derive(Serialize)]
@@ -53,6 +58,7 @@ fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
     for (key, (shape, _)) in &base.filters {
         if let Some((new, site)) = head.filters.get(key)
             && new == shape
+            && !site.ignored.contains("WSH101")
         {
             stable.entry(shape).or_default().push(site);
         }
@@ -61,7 +67,7 @@ fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
         let Some((new, after)) = head.filters.get(key) else {
             continue;
         };
-        if shape == new {
+        if shape == new || after.ignored.contains("WSH101") {
             continue;
         }
         for &peer in stable.get(shape.as_str()).into_iter().flatten() {
@@ -81,6 +87,7 @@ fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
             .filter(|s| !guards.iter().any(|g| g.expression == s.expression))
             .collect();
         if added.len() != 1
+            || added[0].ignored.contains("WSH102")
             || !guards
                 .iter()
                 .all(|s| new.iter().any(|g| g.expression == s.expression))
@@ -91,9 +98,10 @@ fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
             continue;
         };
         for peer in head.defaults.get(key).into_iter().flatten() {
-            if old_callers
-                .iter()
-                .any(|s| s.function == peer.function && s.expression == peer.expression)
+            if !peer.ignored.contains("WSH102")
+                && old_callers
+                    .iter()
+                    .any(|s| s.function == peer.function && s.expression == peer.expression)
             {
                 results.push(Finding{code:"WSH102",before:guards[0].clone(),after:added[0].clone(),peer:peer.clone(),
                     advice:"Another guard now returns None. Check whether this caller should take its None branch for the new case. Test the earlier and additional conditions separately."});
@@ -104,7 +112,12 @@ fn review(base: &Snapshot, head: &Snapshot) -> Vec<Finding> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
-    let results = review(&git::snapshot(&cli.base)?, &git::snapshot(&cli.head)?);
+    let mut config = config::Config::new(cli.options)?;
+    let root = config::root()?;
+    let results = review(
+        &git::snapshot(&cli.base, &root, &mut config, true)?,
+        &git::snapshot(&cli.head, &root, &mut config, false)?,
+    );
     if cli.json {
         println!(
             "{}",

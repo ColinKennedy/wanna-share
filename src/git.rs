@@ -48,7 +48,12 @@ fn read_blob(input: &mut impl Write, output: &mut impl BufRead, id: &str) -> io:
     String::from_utf8(bytes).map_err(io::Error::other)
 }
 
-pub fn snapshot(rev: &str) -> Result<Snapshot, String> {
+pub fn snapshot(
+    rev: &str,
+    root: &std::path::Path,
+    config: &mut crate::config::Config,
+    base: bool,
+) -> Result<Snapshot, String> {
     let tree = git(&["ls-tree", "-rz", "--full-tree", &resolve(rev)?])?;
     let mut child = Command::new("git")
         .args(["cat-file", "--batch"])
@@ -66,10 +71,21 @@ pub fn snapshot(rev: &str) -> Result<Snapshot, String> {
             if !info.starts_with("100") || !path.ends_with(".py") {
                 return Ok(());
             }
+            let ignored = config.ignored(&root.join(path))?;
+            if ignored.all() {
+                return Ok(());
+            }
             let id = info.split_whitespace().nth(2).ok_or("missing blob id")?;
             let text =
                 read_blob(&mut input, &mut output, id).map_err(|e| format!("{rev}:{path}: {e}"))?;
-            crate::scan::file(path, &text, &mut snapshot).map_err(|e| format!("{rev}:{path}: {e}"))
+            crate::scan::file(
+                path,
+                &text,
+                &mut snapshot,
+                ignored,
+                base || config.no_inline_ignores,
+            )
+            .map_err(|e| format!("{rev}:{path}: {e}"))
         });
     drop(input);
     drop(output);

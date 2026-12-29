@@ -6,6 +6,8 @@ publish = false
 description = "Compare previously shared Python decisions and new sentinel returns against callers."
 
 [dependencies]
+globset = "0.4"
+toml = "1"
 clap = { version = "4.6", features = ["derive"] }
 ruff_python_ast = "0.0.9"
 ruff_python_parser = "0.0.9"

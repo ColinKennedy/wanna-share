@@ -68,8 +68,15 @@ fn none_branch(assignment: &Stmt, test: &Expr) -> Option<String> {
     }
 }
 
-pub fn file(path: &str, text: &str, snapshot: &mut Snapshot) -> Result<(), String> {
+pub fn file(
+    path: &str,
+    text: &str,
+    snapshot: &mut Snapshot,
+    ignored: crate::config::Ignored,
+    disabled: bool,
+) -> Result<(), String> {
     let module = ruff_python_parser::parse_module(text).map_err(|e| e.to_string())?;
+    let suppressions = crate::config::Suppressions::read(ignored, disabled, text, module.tokens());
     let mut counts = BTreeMap::new();
     for stmt in module.suite() {
         if let Stmt::FunctionDef(f) = stmt {
@@ -82,11 +89,15 @@ pub fn file(path: &str, text: &str, snapshot: &mut Snapshot) -> Result<(), Strin
         if counts[f.name.as_str()] != 1 {
             continue;
         }
-        let site = |expr: &Expr| Site {
-            path: path.to_owned(),
-            function: f.name.to_string(),
-            line: newlines.partition_point(|i| *i < usize::from(expr.start())) + 1,
-            expression: text[expr.range()].to_owned(),
+        let site = |expr: &Expr| {
+            let line = newlines.partition_point(|i| *i < usize::from(expr.start())) + 1;
+            Site {
+                path: path.to_owned(),
+                function: f.name.to_string(),
+                line,
+                ignored: suppressions.at(line),
+                expression: text[expr.range()].to_owned(),
+            }
         };
         let key = (path.to_owned(), f.name.to_string());
         let mut filters = Filters::default();
