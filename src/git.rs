@@ -42,7 +42,7 @@ fn read_blob(input: &mut impl Write, output: &mut impl BufRead, id: &str) -> io:
     output.read_exact(&mut bytes)?;
     let mut end = [0];
     output.read_exact(&mut end)?;
-    if end != [b'\n'] {
+    if end[0] != b'\n' {
         return Err(io::Error::other("invalid git blob delimiter"));
     }
     String::from_utf8(bytes).map_err(io::Error::other)
