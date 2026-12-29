@@ -16,7 +16,18 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(result.status.success(), "{result:?}");
 }
 
-fn compare(first: &str, second: &str, code: i32) -> Vec<serde_json::Value> {
+fn compare(case: &str) -> Vec<serde_json::Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(case);
+    let code = match case.split_once('/').unwrap().0 {
+        "good" => 0,
+        "warning" => 1,
+        "error" => 2,
+        _ => panic!("unknown fixture group {case}"),
+    };
+    let first = fs::read_to_string(path.join("before.py")).unwrap();
+    let second = fs::read_to_string(path.join("after.py")).unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     git(dir, &["init", "-q"]);
@@ -38,42 +49,33 @@ fn compare(first: &str, second: &str, code: i32) -> Vec<serde_json::Value> {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
-const OLD: &str = include_str!("fixtures/old/rules.py");
-const NEW: &str = include_str!("fixtures/new/rules.py");
 #[test]
 fn different_loop_names_same_predicate() {
-    let results = compare(OLD, NEW, 1);
+    let results = compare("warning/diverging_filter");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["code"], "WSH101");
     assert_eq!(results[0]["peer"]["function"], "count");
 }
+
 #[test]
 fn new_none_return() {
-    let results = compare(
-        include_str!("fixtures/old/settings.py"),
-        include_str!("fixtures/new/settings.py"),
-        1,
-    );
+    let results = compare("warning/new_none");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["code"], "WSH102");
     assert_eq!(results[0]["peer"]["line"], 12);
 }
+
 #[test]
 fn synchronized_change() {
-    assert!(
-        compare(
-            OLD,
-            &NEW.replace("item.deprecated", "item.deprecated and not item.archived"),
-            0
-        )
-        .is_empty()
-    );
+    assert!(compare("good/synchronized").is_empty());
 }
+
 #[test]
 fn separate_inputs() {
-    assert!(compare(&OLD.replace("item in packages", "item in projects"), NEW, 0).is_empty());
+    assert!(compare("good/separate_inputs").is_empty());
 }
+
 #[test]
 fn invalid_input() {
-    compare(OLD, "def (", 2);
+    compare("error/invalid_syntax");
 }

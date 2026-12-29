@@ -1,8 +1,9 @@
 # Small comparison on Windows
 
-Use [the fixture files](../tests/fixtures) to create a Git repository with
-rules.py and settings.py. Commit the old/ contents then the new/ contents.
-The first edit adds an archive condition only in search. The other gives
+Use the [diverging filter](../tests/fixtures/warning/diverging_filter) and
+[new None return](../tests/fixtures/warning/new_none) examples. Commit the
+two before.py files as rules.py and settings.py respectively. Replace them
+with their corresponding after.py files and commit again. The first edit adds an archive condition only in search. The other gives
 lookup an additional None guard while read still defaults on None.
 
 | Tested tool | Command | Observed result |
