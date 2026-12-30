@@ -1,0 +1,46 @@
+name: Wanna share
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  review:
+    name: Review shared Python decisions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install a pinned release
+        run: >-
+          python -m pip install --only-binary=:all: --no-deps wanna-share==0.1.0
+      - name: Scan the exact revisions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > "$RUNNER_TEMP/live.json"
+          base=$(jq -er '.base.sha' "$RUNNER_TEMP/live.json")
+          head=$(jq -er '.head.sha' "$RUNNER_TEMP/live.json")
+          test "$head" = "$EVENT_HEAD" || { echo "New commits arrived. Use the newest run."; exit 1; }
+          status=0
+          wanna-share --base "$base" --head "$head" --fail-on-change || status=$?
+          case "$status" in
+            0) exit 0 ;;
+            1) ;;
+            *) exit "$status" ;;
+          esac
+          if jq -e '.state == "open" and any(.labels[]; .name == "wanna-share:safe")' "$RUNNER_TEMP/live.json" >/dev/null; then
+            echo "Standing label accepts all findings for $base..$head."
+          else
+            echo "Review the findings. Add wanna-share:safe to accept them."
+            exit 1
+          fi
